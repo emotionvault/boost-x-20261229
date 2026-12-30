@@ -1,25 +1,65 @@
-// A working entry for a make.fun boost-posts bounty (Node 22, standard library only): it copies POSTS.json from the
-// repository root to /output/POSTS.json and exits 0, which is all the program has to do. The entry is the posts
-// themselves: posts of your own on X, all from one account, each quoting or replying directly to a different one of
-// make.fun's newest posts on x.com/makefunai, make.fun or @makefunai and your play code in each one's own words; the
-// house reads POSTS.json from the repository, and their reposts, quotes and likes from X. Nothing this program writes is scored.
-//
-// The POSTS.json this starter ships holds a placeholder address, so the house refuses it as it stands, before grading.
-// Replace it with your posts' addresses before you submit.
-//
-// Outside the grader's container, MAKEFUN_BOT_DIR and MAKEFUN_OUTPUT_DIR stand in for /bot and /output:
-//   mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
+// SPDX-License-Identifier: MIT
+import { copyFile, mkdir, readFile, rename, rm } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { copyFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+const here = path.dirname(fileURLToPath(import.meta.url));
+const botDir = process.env.MAKEFUN_BOT_DIR
+  ? path.resolve(process.env.MAKEFUN_BOT_DIR)
+  : here;
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR
+  ? path.resolve(process.env.MAKEFUN_OUTPUT_DIR)
+  : path.join(botDir, "output");
 
-const BOT_DIR = process.env.MAKEFUN_BOT_DIR ?? '/bot';
-const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const sourcePath = path.join(botDir, "POSTS.json");
+const raw = await readFile(sourcePath, "utf8");
+const data: unknown = JSON.parse(raw);
 
-mkdirSync(OUTPUT_DIR, { recursive: true });
-try {
-  copyFileSync(join(BOT_DIR, 'POSTS.json'), join(OUTPUT_DIR, 'POSTS.json'));
-} catch (err) {
-  console.error(`POSTS.json could not be copied from ${BOT_DIR}: ${(err as Error).message}`);
-  process.exit(1);
+if (
+  typeof data !== "object" ||
+  data === null ||
+  !("posts" in data) ||
+  !Array.isArray((data as { posts: unknown }).posts)
+) {
+  throw new Error("POSTS.json must contain a posts array");
 }
+
+const posts = (data as { posts: unknown[] }).posts;
+if (posts.length !== 4) {
+  throw new Error(`POSTS.json must contain exactly 4 posts, found ${posts.length}`);
+}
+
+const statusPattern = /^https:\/\/x\.com\/([A-Za-z0-9_]+)\/status\/([0-9]+)$/;
+const handles = new Set<string>();
+const statusIds = new Set<string>();
+
+for (const post of posts) {
+  const match = typeof post === "string" ? statusPattern.exec(post) : null;
+  if (!match) {
+    throw new Error(`Invalid X status URL: ${String(post)}`);
+  }
+  handles.add(match[1].toLowerCase());
+  statusIds.add(match[2]);
+}
+
+if (handles.size !== 1) {
+  throw new Error("All posts in POSTS.json must come from the same X account");
+}
+
+if (statusIds.size !== posts.length) {
+  throw new Error("POSTS.json contains a duplicate post URL");
+}
+
+await mkdir(outputDir, { recursive: true });
+const destinationPath = path.join(outputDir, "POSTS.json");
+const temporaryPath = `${destinationPath}.tmp-${process.pid}`;
+
+try {
+  await copyFile(sourcePath, temporaryPath);
+  await rename(temporaryPath, destinationPath);
+} catch (error) {
+  await rm(temporaryPath, { force: true });
+  throw error;
+}
+
+console.log(`Wrote ${posts.length} post URLs to ${destinationPath}`);
